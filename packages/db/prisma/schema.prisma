@@ -1,0 +1,742 @@
+// ============================================================
+// CASTLY — Prisma Schema
+// PostgreSQL 16 + PostGIS extension
+// ============================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [postgis, uuid_ossp(map: "uuid-ossp")]
+}
+
+// ── Enums ─────────────────────────────────────────────────────
+
+enum SubscriptionTier {
+  free
+  pro
+  elite
+}
+
+enum WaterType {
+  river
+  lake
+  sea
+  reservoir
+  pond
+  canal
+}
+
+enum WaterClarity {
+  clear
+  stained
+  murky
+}
+
+enum VisibilityLevel {
+  private
+  friends
+  club
+  public
+}
+
+enum SpotVisibility {
+  public
+  club
+  private
+}
+
+enum TournamentFormat {
+  daily_flash
+  weekend
+  season_league
+  club_cup
+  branded
+  charity
+}
+
+enum ScoringMethod {
+  total_weight
+  largest_single
+  most_catches
+  species_count
+}
+
+enum TournamentStatus {
+  draft
+  open
+  active
+  completed
+  cancelled
+}
+
+enum ClubRole {
+  owner
+  admin
+  moderator
+  member
+  guest
+}
+
+enum ListingCategory {
+  rod
+  reel
+  lure
+  line
+  tackle
+  clothing
+  electronics
+  boat
+  other
+}
+
+enum ListingCondition {
+  new
+  like_new
+  good
+  fair
+}
+
+enum NotificationType {
+  catch_reaction
+  catch_comment
+  new_follower
+  tournament_start
+  tournament_result
+  tournament_invite
+  club_invite
+  club_message
+  bite_forecast_alert
+  spot_activity_nearby
+  marketplace_offer
+  badge_earned
+  level_up
+  streak_reminder
+  friend_activity
+}
+
+enum ReactionType {
+  like
+  fire
+  secret
+  trophy
+}
+
+// ── User ─────────────────────────────────────────────────────
+
+model User {
+  id              String           @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  username        String           @unique @db.VarChar(30)
+  email           String           @unique @db.VarChar(255)
+  passwordHash    String?          @map("password_hash")
+  displayName     String           @db.VarChar(100) @map("display_name")
+  avatarUrl       String?          @map("avatar_url")
+  bio             String?
+  experienceLevel Int              @default(1) @map("experience_level")
+  xpTotal         Int              @default(0) @map("xp_total")
+  castlyCoins     Int              @default(0) @map("castly_coins")
+  locationCity    String?          @map("location_city") @db.VarChar(100)
+  locationCountry String?          @map("location_country") @db.Char(2)
+  preferredSpecies String[]        @map("preferred_species")
+  gearSummary     Json?            @map("gear_summary")
+  privacySettings Json             @default("{}") @map("privacy_settings")
+  subscriptionTier SubscriptionTier @default(free) @map("subscription_tier")
+  subscriptionExpiresAt DateTime?  @map("subscription_expires_at")
+  stripeCustomerId String?         @map("stripe_customer_id")
+  isVerifiedGuide Boolean          @default(false) @map("is_verified_guide")
+  isActive        Boolean          @default(true) @map("is_active")
+  emailVerified   Boolean          @default(false) @map("email_verified")
+  lastActiveAt    DateTime?        @map("last_active_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  // Relations
+  oauthAccounts   OAuthAccount[]
+  sessions        FishingSession[]
+  catches         Catch[]
+  spotsCreated    Spot[]           @relation("SpotCreator")
+  spotsVerified   SpotVerification[]
+  followedBy      Follow[]         @relation("Follower")
+  following       Follow[]         @relation("Following")
+  clubMemberships ClubMember[]
+  clubsOwned      Club[]           @relation("ClubOwner")
+  tournamentsOrganized Tournament[] @relation("TournamentOrganizer")
+  tournamentRegistrations TournamentRegistration[]
+  tournamentSubmissions TournamentSubmission[]
+  badges          UserBadge[]
+  notifications   Notification[]
+  listings        MarketplaceListing[]
+  purchases       MarketplacePurchase[] @relation("Buyer")
+  sales           MarketplacePurchase[] @relation("Seller")
+  feedItems       FeedItem[]
+  deviceTokens    DeviceToken[]
+
+  @@map("users")
+}
+
+model OAuthAccount {
+  id           String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  provider     String   @db.VarChar(20)   // google, apple, facebook
+  providerAccountId String @map("provider_account_id")
+  accessToken  String?  @map("access_token")
+  refreshToken String?  @map("refresh_token")
+  expiresAt    DateTime? @map("expires_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("oauth_accounts")
+}
+
+// ── Follows ────────────────────────────────────────────────────
+
+model Follow {
+  followerId   String   @map("follower_id") @db.Uuid
+  followingId  String   @map("following_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  follower     User     @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  following    User     @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@id([followerId, followingId])
+  @@map("follows")
+}
+
+// ── Spots ──────────────────────────────────────────────────────
+
+model Spot {
+  id          String        @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  name        String        @db.VarChar(200)
+  description String?
+  creatorId   String?       @map("creator_id") @db.Uuid
+
+  // Geospatial stored as lat/lng (PostGIS raw SQL for GiST index)
+  latitude    Float
+  longitude   Float
+
+  waterBodyName String?     @map("water_body_name") @db.VarChar(200)
+  waterType   WaterType     @map("water_type")
+
+  speciesPresent String[]   @map("species_present")
+  depthMin    Float?        @map("depth_min")
+  depthMax    Float?        @map("depth_max")
+
+  visibility  SpotVisibility @default(public)
+  fuzzyRadiusMeters Int     @default(0) @map("fuzzy_radius_meters")
+
+  catchCount  Int           @default(0) @map("catch_count")
+  avgBiteScore Float?       @map("avg_bite_score")
+  topSpecies  Json?         @map("top_species")
+
+  isVerified  Boolean       @default(false) @map("is_verified")
+  verificationCount Int     @default(0) @map("verification_count")
+
+  photos      String[]
+  tags        String[]
+  accessRestrictions String? @map("access_restrictions")
+
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  // Relations
+  creator     User?         @relation("SpotCreator", fields: [creatorId], references: [id], onDelete: SetNull)
+  verifications SpotVerification[]
+  catches     Catch[]
+  sessions    FishingSession[]
+  clubSpots   ClubSpot[]
+  forecasts   BiteForecastCache[]
+
+  @@index([latitude, longitude])
+  @@map("spots")
+}
+
+model SpotVerification {
+  id        String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  spotId    String   @map("spot_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  rating    Int      // 1-5
+  notes     String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  spot      Spot     @relation(fields: [spotId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([spotId, userId])
+  @@map("spot_verifications")
+}
+
+// ── Sessions ───────────────────────────────────────────────────
+
+model FishingSession {
+  id          String      @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId      String      @map("user_id") @db.Uuid
+  spotId      String?     @map("spot_id") @db.Uuid
+
+  startedAt   DateTime    @map("started_at")
+  endedAt     DateTime?   @map("ended_at")
+
+  weatherSnapshot Json?   @map("weather_snapshot")
+  waterConditions Json?   @map("water_conditions")
+  gearSetup   Json?       @map("gear_setup")
+
+  totalCatches Int        @default(0) @map("total_catches")
+  totalWeightGrams Int    @default(0) @map("total_weight_grams")
+  personalBestThisSession Boolean @default(false) @map("personal_best_this_session")
+
+  notes       String?
+  photos      String[]
+  highlightVideoUrl String? @map("highlight_video_url")
+
+  visibility  VisibilityLevel @default(private)
+
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  spot        Spot?       @relation(fields: [spotId], references: [id], onDelete: SetNull)
+  catches     Catch[]
+
+  @@index([userId, startedAt(sort: Desc)])
+  @@map("fishing_sessions")
+}
+
+// ── Catches ────────────────────────────────────────────────────
+
+model Catch {
+  id          String      @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  sessionId   String      @map("session_id") @db.Uuid
+  userId      String      @map("user_id") @db.Uuid
+  spotId      String?     @map("spot_id") @db.Uuid
+
+  // Fish
+  speciesName String      @map("species_name") @db.VarChar(100)
+  speciesScientific String? @map("species_scientific") @db.VarChar(150)
+  weightGrams Int?        @map("weight_grams")
+  lengthMm    Int?        @map("length_mm")
+  photoUrls   String[]    @map("photo_urls")
+  videoUrl    String?     @map("video_url")
+
+  // AI
+  aiSpeciesConfidence Float? @map("ai_species_confidence")
+  aiIdentified Boolean   @default(false) @map("ai_identified")
+  aiInsights  Json?      @map("ai_insights")
+  aiSizeEstimateGrams Int? @map("ai_size_estimate_grams")
+  aiQualityScore Float?  @map("ai_quality_score")
+
+  // Location (fuzzy)
+  latitude    Float?
+  longitude   Float?
+  locationFuzzyRadius Int @default(0) @map("location_fuzzy_radius")
+
+  // Gear
+  rodName     String?     @map("rod_name") @db.VarChar(100)
+  reelName    String?     @map("reel_name") @db.VarChar(100)
+  lineType    String?     @map("line_type") @db.VarChar(50)
+  lineWeightLb Float?     @map("line_weight_lb")
+  lureName    String?     @map("lure_name") @db.VarChar(100)
+  lureColor   String?     @map("lure_color") @db.VarChar(50)
+  technique   String?     @db.VarChar(100)
+  depthMeters Float?      @map("depth_meters")
+
+  // Context
+  caughtAt    DateTime    @map("caught_at")
+  waterTempCelsius Float? @map("water_temp_celsius")
+  waterClarity WaterClarity? @map("water_clarity")
+  wasReleased Boolean     @default(false) @map("was_released")
+
+  // Social
+  visibility  VisibilityLevel @default(private)
+  caption     String?
+  tags        String[]
+
+  isPersonalBest Boolean  @default(false) @map("is_personal_best")
+
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  session     FishingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  spot        Spot?       @relation(fields: [spotId], references: [id], onDelete: SetNull)
+  reactions   CatchReaction[]
+  comments    CatchComment[]
+  tournamentSubmissions TournamentSubmission[]
+  feedItems   FeedItem[]
+
+  @@index([userId, caughtAt(sort: Desc)])
+  @@index([speciesName, caughtAt(sort: Desc)])
+  @@map("catches")
+}
+
+model CatchReaction {
+  id        String       @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  catchId   String       @map("catch_id") @db.Uuid
+  userId    String       @map("user_id") @db.Uuid
+  type      ReactionType
+  createdAt DateTime     @default(now()) @map("created_at")
+
+  catch     Catch        @relation(fields: [catchId], references: [id], onDelete: Cascade)
+
+  @@unique([catchId, userId])
+  @@map("catch_reactions")
+}
+
+model CatchComment {
+  id        String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  catchId   String   @map("catch_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  text      String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  catch     Catch    @relation(fields: [catchId], references: [id], onDelete: Cascade)
+
+  @@index([catchId, createdAt])
+  @@map("catch_comments")
+}
+
+// ── Tournaments ────────────────────────────────────────────────
+
+model Tournament {
+  id          String           @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  name        String           @db.VarChar(200)
+  description String?
+  organizerId String           @map("organizer_id") @db.Uuid
+  clubId      String?          @map("club_id") @db.Uuid
+
+  format      TournamentFormat
+  scoringMethod ScoringMethod  @map("scoring_method")
+  speciesFilter String[]       @map("species_filter")
+
+  // Boundary stored as GeoJSON polygon
+  locationBoundary Json?       @map("location_boundary")
+  locationName String?         @map("location_name")
+
+  startsAt    DateTime         @map("starts_at")
+  endsAt      DateTime         @map("ends_at")
+  registrationDeadline DateTime? @map("registration_deadline")
+
+  maxParticipants Int?         @map("max_participants")
+  entryFeeCoins Int            @default(0) @map("entry_fee_coins")
+  prizePool   Json             @default("[]") @map("prize_pool")
+
+  isVerified  Boolean          @default(false) @map("is_verified")
+  sponsorBrand String?         @map("sponsor_brand") @db.VarChar(100)
+  bannerUrl   String?          @map("banner_url")
+
+  participantCount Int         @default(0) @map("participant_count")
+  status      TournamentStatus @default(draft)
+
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+
+  organizer   User             @relation("TournamentOrganizer", fields: [organizerId], references: [id])
+  club        Club?            @relation(fields: [clubId], references: [id], onDelete: SetNull)
+  registrations TournamentRegistration[]
+  submissions TournamentSubmission[]
+
+  @@map("tournaments")
+}
+
+model TournamentRegistration {
+  id           String     @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  tournamentId String     @map("tournament_id") @db.Uuid
+  userId       String     @map("user_id") @db.Uuid
+  registeredAt DateTime   @default(now()) @map("registered_at")
+  coinsSpent   Int        @default(0) @map("coins_spent")
+
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tournamentId, userId])
+  @@map("tournament_registrations")
+}
+
+model TournamentSubmission {
+  id           String     @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  tournamentId String     @map("tournament_id") @db.Uuid
+  userId       String     @map("user_id") @db.Uuid
+  catchId      String     @map("catch_id") @db.Uuid
+
+  score        Float      // weight/length depending on format
+  rank         Int?
+  isVerified   Boolean    @default(false) @map("is_verified")
+  verifiedAt   DateTime?  @map("verified_at")
+  verifiedBy   String?    @map("verified_by") @db.Uuid
+  rejectedReason String?  @map("rejected_reason")
+
+  submittedAt  DateTime   @default(now()) @map("submitted_at")
+
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  catch        Catch      @relation(fields: [catchId], references: [id], onDelete: Cascade)
+
+  @@unique([tournamentId, catchId])
+  @@index([tournamentId, score(sort: Desc)])
+  @@map("tournament_submissions")
+}
+
+// ── Clubs ──────────────────────────────────────────────────────
+
+model Club {
+  id          String     @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  name        String     @db.VarChar(200)
+  description String?
+  avatarUrl   String?    @map("avatar_url")
+  bannerUrl   String?    @map("banner_url")
+  ownerId     String     @map("owner_id") @db.Uuid
+
+  region      String?    @db.VarChar(100)
+  country     String?    @db.Char(2)
+  specialization String[]
+
+  isPrivate   Boolean    @default(false) @map("is_private")
+  requiresApproval Boolean @default(true) @map("requires_approval")
+  memberCount Int        @default(1) @map("member_count")
+
+  inviteCode  String?    @unique @map("invite_code") @db.VarChar(20)
+
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+
+  owner       User       @relation("ClubOwner", fields: [ownerId], references: [id])
+  members     ClubMember[]
+  spots       ClubSpot[]
+  tournaments Tournament[]
+
+  @@map("clubs")
+}
+
+model ClubMember {
+  clubId      String     @map("club_id") @db.Uuid
+  userId      String     @map("user_id") @db.Uuid
+  role        ClubRole   @default(member)
+  joinedAt    DateTime   @default(now()) @map("joined_at")
+  invitedBy   String?    @map("invited_by") @db.Uuid
+
+  club        Club       @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([clubId, userId])
+  @@map("club_members")
+}
+
+model ClubSpot {
+  clubId    String   @map("club_id") @db.Uuid
+  spotId    String   @map("spot_id") @db.Uuid
+  addedAt   DateTime @default(now()) @map("added_at")
+  addedBy   String   @map("added_by") @db.Uuid
+
+  club      Club     @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  spot      Spot     @relation(fields: [spotId], references: [id], onDelete: Cascade)
+
+  @@id([clubId, spotId])
+  @@map("club_spots")
+}
+
+// ── Gamification ───────────────────────────────────────────────
+
+model Badge {
+  id          String     @id @db.VarChar(50)
+  name        String     @db.VarChar(100)
+  description String
+  icon        String
+  rarity      String     @default("common") // common, rare, epic, legendary
+  category    String     // species, activity, social, secret
+  condition   Json       // criteria for earning
+  xpReward    Int        @default(0) @map("xp_reward")
+  createdAt   DateTime   @default(now()) @map("created_at")
+
+  userBadges  UserBadge[]
+
+  @@map("badges")
+}
+
+model UserBadge {
+  id        String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  badgeId   String   @map("badge_id") @db.VarChar(50)
+  earnedAt  DateTime @default(now()) @map("earned_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badge     Badge    @relation(fields: [badgeId], references: [id])
+
+  @@unique([userId, badgeId])
+  @@map("user_badges")
+}
+
+model XPTransaction {
+  id          String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  amount      Int
+  reason      String
+  entityId    String?  @map("entity_id")
+  entityType  String?  @map("entity_type")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("xp_transactions")
+}
+
+// ── Bite Forecast Cache ────────────────────────────────────────
+
+model BiteForecastCache {
+  id            String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  spotId        String   @map("spot_id") @db.Uuid
+  forecastDate  DateTime @map("forecast_date") @db.Date
+  forecastHour  Int?     @map("forecast_hour")
+
+  overallScore  Float    @map("overall_score")
+  confidence    Float
+  bySpecies     Json     @map("by_species")
+  bestWindows   Json     @map("best_windows")
+  explanation   String
+  hourly        Json?
+
+  weatherInput  Json     @map("weather_input")
+  modelVersion  String   @map("model_version") @db.VarChar(20)
+
+  computedAt    DateTime @default(now()) @map("computed_at")
+
+  spot          Spot     @relation(fields: [spotId], references: [id], onDelete: Cascade)
+
+  @@unique([spotId, forecastDate, forecastHour])
+  @@map("bite_forecast_cache")
+}
+
+// ── Marketplace ────────────────────────────────────────────────
+
+model MarketplaceListing {
+  id          String           @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  sellerId    String           @map("seller_id") @db.Uuid
+
+  title       String           @db.VarChar(200)
+  description String
+  category    ListingCategory
+  condition   ListingCondition
+
+  price       Float
+  currency    String           @default("USD") @db.Char(3)
+  isNegotiable Boolean         @default(false) @map("is_negotiable")
+
+  photos      String[]
+  location    String?          @db.VarChar(200)
+  shipsWorldwide Boolean       @default(false) @map("ships_worldwide")
+  shippingCost Float?          @map("shipping_cost")
+
+  // Gear Passport
+  catchesWithGear Int          @default(0) @map("catches_with_gear")
+  speciesCaughtWith String[]   @map("species_caught_with")
+  gearHistory String?          @map("gear_history")
+
+  isActive    Boolean          @default(true) @map("is_active")
+  viewCount   Int              @default(0) @map("view_count")
+  favoriteCount Int            @default(0) @map("favorite_count")
+
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+
+  seller      User             @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  purchases   MarketplacePurchase[]
+
+  @@index([category, isActive, createdAt(sort: Desc)])
+  @@map("marketplace_listings")
+}
+
+model MarketplacePurchase {
+  id          String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  listingId   String   @map("listing_id") @db.Uuid
+  buyerId     String   @map("buyer_id") @db.Uuid
+  sellerId    String   @map("seller_id") @db.Uuid
+
+  amount      Float
+  currency    String   @db.Char(3)
+  platformFee Float    @map("platform_fee")
+
+  stripePaymentIntentId String? @map("stripe_payment_intent_id")
+  status      String   @default("pending") // pending, paid, shipped, delivered, cancelled
+
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  listing     MarketplaceListing @relation(fields: [listingId], references: [id])
+  buyer       User     @relation("Buyer", fields: [buyerId], references: [id])
+  seller      User     @relation("Seller", fields: [sellerId], references: [id])
+
+  @@map("marketplace_purchases")
+}
+
+// ── Notifications ──────────────────────────────────────────────
+
+model Notification {
+  id        String           @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  type      NotificationType
+  title     String
+  body      String
+  data      Json?
+  isRead    Boolean          @default(false) @map("is_read")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model DeviceToken {
+  id        String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  token     String   @unique
+  platform  String   // ios, android, web
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+// ── Feed ──────────────────────────────────────────────────────
+
+model FeedItem {
+  id        String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid       // whose feed
+  actorId   String   @map("actor_id") @db.Uuid      // who did it
+  type      String   // catch, session, tournament, spot, forecast
+  catchId   String?  @map("catch_id") @db.Uuid
+  entityId  String   @map("entity_id") @db.Uuid     // polymorphic reference
+  score     Float    @default(0)                     // ranking score
+  isRead    Boolean  @default(false) @map("is_read")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  catch     Catch?   @relation(fields: [catchId], references: [id], onDelete: Cascade)
+
+  @@index([userId, score(sort: Desc), createdAt(sort: Desc)])
+  @@map("feed_items")
+}
+
+// ── Subscriptions / Payments ───────────────────────────────────
+
+model Subscription {
+  id                   String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId               String   @map("user_id") @db.Uuid
+  stripeSubscriptionId String   @unique @map("stripe_subscription_id")
+  tier                 SubscriptionTier
+  status               String   // active, canceled, past_due
+  currentPeriodStart   DateTime @map("current_period_start")
+  currentPeriodEnd     DateTime @map("current_period_end")
+  cancelAtPeriodEnd    Boolean  @default(false) @map("cancel_at_period_end")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@map("subscriptions")
+}

@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+.next/
+out/
+*.egg-info/
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Turbo
+.turbo/
+
+# Misc
+.DS_Store
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Prisma
+packages/db/prisma/migrations/*.sql
+
+# IDE
+.vscode/settings.json
+.idea/
+*.swp
+
+# AI models (large files)
+apps/ai-service/models/*.pt
+apps/ai-service/models/*.pkl
+apps/ai-service/models/*.onnx
+
+# Coverage
+coverage/
+.nyc_output/
